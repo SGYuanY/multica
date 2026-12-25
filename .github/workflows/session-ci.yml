@@ -1,0 +1,96 @@
+name: Session CI
+
+on:
+  push:
+    branches: [feat/issue-session-lifecycle]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: session-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  session-regressions:
+    if: github.repository == 'SGYuanY/multica'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061
+        env:
+          POSTGRES_DB: multica
+          POSTGRES_USER: multica
+          POSTGRES_PASSWORD: multica
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U multica -d multica"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DATABASE_URL: postgres://multica:multica@localhost:5432/multica?sslmode=disable
+      GORACE: atexit_sleep_ms=0
+    steps:
+      - uses: actions/checkout@v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5.6.0
+        with:
+          go-version: "~1.27.4"
+          check-latest: true
+          cache-dependency-path: server/go.sum
+
+      - uses: pnpm/action-setup@v4.3.0
+      - uses: actions/setup-node@v6.5.0
+        with:
+          node-version: 22
+      - name: Check workflow and script contracts
+        run: |
+          pnpm --filter multica install --frozen-lockfile --ignore-scripts
+          pnpm test:scripts
+
+      - name: Verify generated queries
+        run: |
+          make sqlc
+          git diff --exit-code -- server/pkg/db/generated server/ee
+          test -z "$(git ls-files --others --exclude-standard -- server/pkg/db/generated server/ee)"
+
+      - name: Migrate an isolated PostgreSQL database
+        working-directory: server
+        run: go run ./cmd/migrate up
+
+      - name: Check server and daemon builds
+        working-directory: server
+        run: go build -race ./cmd/server ./cmd/multica
+
+      - name: Test session handling with the race detector
+        working-directory: server
+        shell: bash
+        run: |
+          set -euo pipefail
+          tests=(
+            'InvalidTool|ContentFilter|ResumeUnsafeFailure|ShouldRetryWithFreshSession|ReconcileFreshRetryResult'
+            'GetLast(Task|ChatTask|DocTask)Session|GetLatestTaskRolloutMissing|ClaimRerun'
+            'ClaimTask_(AutoRetryFresh|ManualRetry|IssuePriorSession|ChatAutoRetry|ChatForceFresh)'
+            'Codex(FailedBeforeWork|SessionRotation|ThreadTokenUsage|Quota)'
+            'SessionContinuityNoticeMatchesSurface|SessionContextLedger|ShouldReusePriorWorkdir'
+            'RunTaskReusesPriorWorkdirForFreshSession|IssueSession|IssueStall|TerminalReportStoreRoundTrip'
+            'TerminalReportReplaysAfterClientRetryWindow|FailTaskClearsPoisoned|CancelAck_Retir'
+          )
+          pattern=$(IFS='|'; echo "^Test(${tests[*]})")
+          bash ../scripts/go-test-with-agent-cli-guard.sh -- go test -race -count=1 -timeout 12m \
+            ./pkg/taskfailure ./pkg/protocol ./internal/migrations
+          bash ../scripts/go-test-with-agent-cli-guard.sh -- go test -race -count=1 -timeout 12m \
+            -v -run "$pattern" ./pkg/agent ./internal/daemon ./internal/service ./internal/handler ./cmd/server \
+            | tee "$RUNNER_TEMP/session-tests.log"
+          for test in InvalidToolImageRetry CodexFailedBeforeWorkRequiresCleanTerminal \
+            InvalidToolImageLegacyReport IssueSessionPolicyClaims IssueSessionPolicyCompletionSurvivesNextClaim \
+            CodexSessionRotationSignals IssueStallAlerts; do
+            grep -Fq -- "--- PASS: Test$test (" "$RUNNER_TEMP/session-tests.log" || {
+              echo "::error::Required regression did not pass: Test$test"
+              exit 1
+            }
+          done
