@@ -315,7 +315,7 @@ type terminalTaskReport struct {
 	workDir        string
 	durableWorkDir string
 	failureReason  string
-	// noToolCallsStarted accompanies a verified Trae prompt failure.
+	// noToolCallsStarted accompanies a verified pre-tool prompt failure.
 	noToolCallsStarted bool
 	// processCleanupCheck: this daemon keeps checking the run's leftover
 	// processes after a cleanup_unconfirmed failure.
@@ -11586,6 +11586,15 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		}
 	}
 
+	// A replay failure can leave no new session ID. Retire the old one
+	// explicitly even when tool activity made an in-turn retry unsafe.
+	if retiredSessionID == "" && result.Status == "failed" && provider == "codex" &&
+		taskfailure.InvalidToolOutputImage(result.Error) {
+		retiredSessionID = result.SessionID
+		if retiredSessionID == "" {
+			retiredSessionID = task.PriorSessionID
+		}
+	}
 	if retiredSessionID != "" {
 		d.contextLedger().Delete(provider, retiredSessionID)
 	}
@@ -11905,6 +11914,12 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 func shouldRetryWithFreshSession(result agent.Result, priorSessionID string, tools int32, provider string) bool {
 	if result.Status != "failed" || priorSessionID == "" || tools > 0 {
 		return false
+	}
+	// A tool-output image rejected before any model work on this turn
+	// belongs to the resumed history. Require native evidence as well as
+	// the daemon tool count. A fresh thread or partial stream cannot prove it.
+	if taskfailure.InvalidToolOutputImage(result.Error) {
+		return provider == "codex" && result.SessionID == priorSessionID && result.NoToolCallsStarted
 	}
 	// Positive evidence: the backend proved the resume was refused.
 	if result.ResumeRejected || result.ResumeRejectedTransient {

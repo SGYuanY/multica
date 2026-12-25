@@ -94,6 +94,8 @@ Falhas transitórias — um runtime que fica brevemente offline, uma reinicializ
 
 Erros retornados pelo próprio agente geralmente não são repetidos automaticamente. Credenciais expiradas, cota esgotada, erro de configuração ou um modelo incapaz de atender à solicitação exigem corrigir a causa primeiro e depois acionar uma nova tentativa manual.
 
+Ao retomar uma sessão do Codex, se o provedor rejeitar uma imagem de uma saída anterior de ferramenta, o runtime pode tentar novamente uma vez em uma nova sessão. O Codex precisa confirmar que o trabalho neste turno ainda não começou. Se uma ferramenta já foi executada, confira os arquivos e o histórico antes de tentar novamente.
+
 O modo **apenas executar** de uma Automação não faz nova tentativa automática, para evitar sobreposição com o próximo disparo agendado. O modo **criar tarefa** produz execuções normais de tarefa, portanto falhas de infraestrutura continuam sendo repetidas segundo as regras acima. Ambos os modos mostram o resultado final no histórico de execuções da Automação.
 
 Quando uma tarefa não tem nenhuma outra execução ativa nem uma nova tentativa aguardando para rodar, uma falha move a tarefa de `in_progress` de volta para `todo`.

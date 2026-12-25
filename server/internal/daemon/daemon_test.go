@@ -3591,6 +3591,34 @@ func TestExecuteAndDrain_AuthResolutionOnResumeRecoversInTurn(t *testing.T) {
 	}
 }
 
+func TestInvalidToolImageRetry(t *testing.T) {
+	const raw = `{"error":{"type":"invalid_request_error","code":"invalid_value","param":"input[9].output[1].image_url"}}`
+	if reason, ok := classifyPoisonedError(raw); !ok || reason != FailureReasonAPIInvalidRequest {
+		t.Fatalf("classifyPoisonedError = %q, %v", reason, ok)
+	}
+	for _, tc := range []struct {
+		name, provider, prior, current, status string
+		verified                               bool
+		tools                                  int32
+		want                                   bool
+	}{
+		{"resume", "codex", "s", "s", "failed", true, 0, true},
+		{"no native proof", "codex", "s", "s", "failed", false, 0, false},
+		{"after tool use", "codex", "s", "s", "failed", true, 1, false},
+		{"fresh", "codex", "", "s", "failed", true, 0, false},
+		{"already replaced", "codex", "s", "new", "failed", true, 0, false},
+		{"other backend", "claude", "s", "s", "failed", true, 0, false},
+		{"cancelled", "codex", "s", "s", "cancelled", true, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := agent.Result{Status: tc.status, SessionID: tc.current, Error: raw, NoToolCallsStarted: tc.verified}
+			if got := shouldRetryWithFreshSession(r, tc.prior, tc.tools, tc.provider); got != tc.want {
+				t.Fatalf("retry = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestShouldRetryWithFreshSession(t *testing.T) {
 	t.Parallel()
 

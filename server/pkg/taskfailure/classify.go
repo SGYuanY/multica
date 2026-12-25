@@ -244,6 +244,9 @@ func Classify(rawError string) Reason {
 		// safest landing is the catchall.
 		return ReasonAgentUnknown
 	}
+	if InvalidToolOutputImage(trimmed) {
+		return ReasonAPIInvalidRequest
+	}
 	lower := strings.ToLower(trimmed)
 	if reason := classifyTraePromptStreamFailure(lower); reason != "" {
 		return reason
@@ -978,6 +981,13 @@ var legacyTokenRateLimitReasons = map[string]bool{
 // reporting.
 func NormalizeDaemonReason(reason, rawError string) Reason {
 	rawError = WithoutCodebuddyProtocolSummary(rawError)
+	// A daemon that required the HTTP status reported bare Codex errors as unknown.
+	switch Reason(reason) {
+	case "", "agent_error", ReasonAgentUnknown:
+		if InvalidToolOutputImage(rawError) {
+			return ReasonAPIInvalidRequest
+		}
+	}
 	// Older daemons treated the billing rejection as a rate limit because
 	// they only recognized the numeric status and the structured balance code.
 	if reason == ReasonAgentProviderCapacityOrRateLimit.String() &&

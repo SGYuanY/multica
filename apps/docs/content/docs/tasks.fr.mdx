@@ -94,6 +94,8 @@ Les défaillances transitoires — un runtime brièvement hors ligne, un redéma
 
 Les erreurs renvoyées par l'agent lui-même ne sont généralement pas relancées automatiquement. Identifiants expirés, quota épuisé, mauvaise configuration ou modèle incapable de traiter la requête : il faut d'abord corriger la cause, puis relancer manuellement.
 
+Si le fournisseur refuse une image provenant d’un ancien résultat d’outil à la reprise d’une session Codex, le runtime peut réessayer une fois dans une nouvelle session. Codex doit confirmer qu’aucune opération n’a commencé pendant ce tour. Si un outil a déjà été utilisé, vérifiez les fichiers et l’historique avant de réessayer.
+
 Le mode **Exécution seule** d'une automatisation ne relance pas automatiquement, pour éviter tout chevauchement avec la prochaine exécution planifiée. Le mode **Créer une tâche** produit des exécutions de tâche ordinaires, donc les défaillances d'infrastructure sont toujours relancées selon les règles ci-dessus. Les deux modes affichent leur résultat final dans l'historique des exécutions de l'automatisation.
 
 Lorsqu'une tâche n'a aucune autre exécution active et aucune nouvelle relance en attente, un échec fait repasser une tâche `in_progress` à `todo`.

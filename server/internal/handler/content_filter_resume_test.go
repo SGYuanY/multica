@@ -30,6 +30,10 @@ func TestContentFilterResume(t *testing.T) {
 		{"parenthesized", "api_invalid_request", "HTTP 400 invalid_request_error (reason: content_filter)", true},
 		{"longer value", "api_invalid_request", `HTTP 400 {"type":"invalid_request_error","reason":"content_filter service unavailable"}`, false},
 		{"malformed image", "agent_error.unknown", `HTTP 400 {"type":"invalid_request_error","message":"Could not process image"}`, false},
+		{"tool image without HTTP status", "agent_error.unknown", `{"error":{"type":"invalid_request_error","code":"invalid_value","param":"input[8].output[2].image_url"}}`, false},
+		{"attachment", "agent_error.unknown", `{"error":{"type":"invalid_request_error","code":"invalid_value","param":"input[8].content[2].image_url"}}`, true},
+		{"truncated error", "agent_error.unknown", `{"error":{"type":"invalid_request_error","code":"invalid_value","param":"input[8].output[2].image_url"}`, true},
+		{"wrong field", "agent_error.unknown", `{"error":{"type":"invalid_request_error","code":"invalid_value"},"param":"input[8].output[2].image_url"}`, true},
 		{"damaged history", "api_invalid_request", filtered + " invalid conversation history", false},
 		{"structured Claude refusal", "api_invalid_request", taskfailure.ClaudeModelRefusalMarker + ": " + filtered, false},
 		{"independent unsafe label", "codex_resume_oversized", filtered, false},
@@ -94,5 +98,37 @@ func TestContentFilterLegacy400Report(t *testing.T) {
 	claimed := claimTaskForRuntimeGuard(t, runtimeID, daemonID)
 	if claimed.PriorSessionID != "prior" {
 		t.Fatalf("manual rerun session=%q, want prior", claimed.PriorSessionID)
+	}
+}
+
+func TestInvalidToolImageLegacyReport(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	ctx := t.Context()
+	agentID, runtimeID, daemonID := createRuntimeGuardAgent(t, ctx)
+	issue := dbfx.Issue(t, "tool image resume")
+	dbfx.Task(t, agentID, testutil.Cols{"issue_id": issue, "runtime_id": runtimeID, "status": "completed", "session_id": "prior", "completed_at": testutil.Raw("now() - interval '1 hour'")})
+	task := dbfx.Task(t, agentID, testutil.Cols{"issue_id": issue, "runtime_id": runtimeID, "status": "running", "attempt": 1, "max_attempts": 3})
+	const raw = `{"error":{"type":"invalid_request_error","code":"invalid_value","param":"input[4].output[0].image_url"}}`
+	failed, err := testHandler.TaskService.FailTask(ctx, parseUUID(task), raw, "prior", "/existing", "", "agent_error.unknown", false, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := failed.FailureReason.String; got != taskfailure.ReasonAPIInvalidRequest.String() {
+		t.Fatalf("stored reason=%q", got)
+	}
+	if n := dbfx.Count(t, "SELECT count(*) FROM agent_task_queue WHERE parent_task_id=$1", task); n != 0 {
+		t.Fatalf("server should not replay an unverified attempt, got %d retries", n)
+	}
+	if id, ok := lastIssueSession(t, agentID, issue); ok {
+		t.Fatalf("older success revived %q", id)
+	}
+	dbfx.Task(t, agentID, testutil.Cols{
+		"issue_id": issue, "runtime_id": runtimeID, "rerun_of_task_id": task, "force_fresh_session": true,
+	})
+	claimed := claimTaskForRuntimeGuard(t, runtimeID, daemonID)
+	if claimed.PriorSessionID != "" || claimed.PriorWorkDir != "/existing" {
+		t.Fatalf("manual rerun session=%q, workdir=%q", claimed.PriorSessionID, claimed.PriorWorkDir)
 	}
 }

@@ -3593,6 +3593,42 @@ read -r line
 	}
 }
 
+func TestCodexFailedBeforeWorkRequiresCleanTerminal(t *testing.T) {
+	c, _, _ := newTestCodexClient(t)
+	for _, tc := range []struct {
+		name, item, terminal string
+		want                 bool
+	}{
+		{"input only", "userMessage", "failed", true},
+		{"lost stream", "userMessage", "", false},
+		{"cancelled", "userMessage", "interrupted", false},
+		{"completed", "userMessage", "completed", false},
+		{"command", "commandExecution", "failed", false},
+		{"dynamic tool", "dynamicToolCall", "failed", false},
+		{"subagent", "subAgentActivity", "failed", false},
+		{"unknown activity", "futureItem", "failed", false},
+		{"terminal-only tool", "", "failed", false},
+		{"new turn", "userMessage", "failed", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c.attachTurnHooks(codexTurnHooks{cfg: c.cfg})
+			defer c.detachTurnHooks()
+			turn := map[string]any{"status": tc.terminal, "id": "test"}
+			if tc.item != "" {
+				c.handleRawNotification("item/started", map[string]any{"item": map[string]any{"type": tc.item}})
+			} else {
+				turn["items"] = []any{map[string]any{"type": "fileChange"}}
+			}
+			if tc.terminal != "" {
+				c.handleRawNotification("turn/completed", map[string]any{"turn": turn})
+			}
+			if c.failedBeforeWork.Load() != tc.want {
+				t.Fatalf("failed before work = %v, want %v", c.failedBeforeWork.Load(), tc.want)
+			}
+		})
+	}
+}
+
 func TestCodexQuotaRefusalIsTurnScoped(t *testing.T) {
 	c, _, _ := newTestCodexClient(t)
 	hooks := codexTurnHooks{cfg: c.cfg}

@@ -85,6 +85,7 @@ func (c *codexClient) attachTurnHooks(h codexTurnHooks) {
 	c.turnQuotaRefused = false
 	c.turnMayHaveModelWork = false
 	c.quotaRefusedBeforeWork.Store(false)
+	c.failedBeforeWork.Store(false)
 	c.contextCompacted.Store(false)
 	c.setActiveTurnID("")
 

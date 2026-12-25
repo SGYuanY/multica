@@ -2015,6 +2015,13 @@ WHERE session_id NOT IN (SELECT session_id FROM retired_sessions)
                ELSE COALESCE(failure_reason, '') <> 'api_invalid_request'
           END
       AND NOT (error ILIKE '%image dimensions exceed max allowed size%' AND error ILIKE '%image.source.base64.data%')
+      -- Codex can forward a bare JSON error without the HTTP status. Guard
+      -- the cast since older rows also contain plain text and partial JSON.
+      AND CASE WHEN error LIKE '%image_url%' AND pg_input_is_valid(error, 'jsonb') THEN
+            NOT COALESCE(error::jsonb #>> '{error,type}' = 'invalid_request_error'
+                AND error::jsonb #>> '{error,code}' = 'invalid_value'
+                AND error::jsonb #>> '{error,param}' ~ '^input\[[0-9]+\]\.output\[[0-9]+\]\.image_url$', false)
+          ELSE true END
       -- Mirrors the GetLastTaskSession auth-resolution guard: a provider that
       -- cannot resolve its auth method fails deterministically on resume, and
       -- the classification is agent_error.unknown (resume-safe), so only this

@@ -1,6 +1,7 @@
 package taskfailure
 
 import (
+	"encoding/json"
 	"regexp"
 	"strings"
 )
@@ -9,6 +10,27 @@ import (
 // CLI appends other diagnostics to the message.
 const ClaudeModelRefusalMarker = "claude ended the turn with stop_reason=refusal"
 
+var toolOutputImageParam = regexp.MustCompile(`^input\[[0-9]+\]\.output\[[0-9]+\]\.image_url$`)
+
+// InvalidToolOutputImage recognizes the JSON body Codex forwards without an
+// HTTP status. A user attachment (input[].content[]) can be fixed on the next
+// turn. Only an image inside a tool result implicates the replayed transcript.
+func InvalidToolOutputImage(raw string) bool {
+	if !strings.Contains(raw, "image_url") {
+		return false
+	}
+	var body struct {
+		Error struct {
+			Type  string `json:"type"`
+			Code  string `json:"code"`
+			Param string `json:"param"`
+		} `json:"error"`
+	}
+	return json.Unmarshal([]byte(raw), &body) == nil &&
+		body.Error.Type == "invalid_request_error" && body.Error.Code == "invalid_value" &&
+		toolOutputImageParam.MatchString(body.Error.Param)
+}
+
 // InvalidRequestReason identifies request rejections relevant to session reuse.
 // A 400 invalid_request_error usually points to a malformed transcript. A
 // gateway can also use that envelope for a content filter on just this turn.
@@ -16,7 +38,7 @@ const ClaudeModelRefusalMarker = "claude ended the turn with stop_reason=refusal
 // Keep the failed-row guards in the issue, chat and doc resume queries in sync.
 func InvalidRequestReason(raw string) Reason {
 	lower := strings.ToLower(raw)
-	if strings.HasPrefix(lower, ClaudeModelRefusalMarker) || UnresumableHistory(raw) {
+	if strings.HasPrefix(lower, ClaudeModelRefusalMarker) || UnresumableHistory(raw) || InvalidToolOutputImage(raw) {
 		return ReasonAPIInvalidRequest
 	}
 	if strings.Contains(lower, "image dimensions exceed max allowed size") &&

@@ -542,6 +542,13 @@ WHERE session_id NOT IN (SELECT session_id FROM retired_sessions)
                ELSE COALESCE(failure_reason, '') <> 'api_invalid_request'
           END
       AND NOT (error ILIKE '%image dimensions exceed max allowed size%' AND error ILIKE '%image.source.base64.data%')
+      -- Codex can forward a bare JSON error without the HTTP status. Guard
+      -- the cast since older rows also contain plain text and partial JSON.
+      AND CASE WHEN error LIKE '%image_url%' AND pg_input_is_valid(error, 'jsonb') THEN
+            NOT COALESCE(error::jsonb #>> '{error,type}' = 'invalid_request_error'
+                AND error::jsonb #>> '{error,code}' = 'invalid_value'
+                AND error::jsonb #>> '{error,param}' ~ '^input\[[0-9]+\]\.output\[[0-9]+\]\.image_url$', false)
+          ELSE true END
       AND NOT (error ILIKE '%could not resolve authentication method%')
       AND NOT (error ~* 'must not be empty|must be non-?empty|must have non-?empty|non-?empty content|cannot be empty|should not be empty'
                AND error ~* 'role[^a-z0-9]{0,2}assistant|assistant message|message at position|messages\.[0-9]|messages\[[0-9]')

@@ -2054,6 +2054,7 @@ func (b *codexBackend) executeOnce(ctx context.Context, prompt string, opts Exec
 			DurationMs:                   duration.Milliseconds(),
 			Usage:                        usageMap,
 			QuotaRefusedModel:            quotaRefusedModel,
+			NoToolCallsStarted:           finalStatus == "failed" && c.failedBeforeWork.Load() && len(usageMap) == 0 && finalOutput == "",
 			Parked:                       parked,
 			ContextCompacted:             c.contextCompacted.Load(),
 			codexStartupRefreshRetrySafe: startupRefreshRetrySafe,
@@ -2817,6 +2818,7 @@ type codexClient struct {
 	turnQuotaRefused       bool
 	turnMayHaveModelWork   bool
 	quotaRefusedBeforeWork atomic.Bool
+	failedBeforeWork       atomic.Bool
 	contextCompacted       atomic.Bool
 
 	usageMu sync.Mutex
@@ -4176,7 +4178,11 @@ func (c *codexClient) handleRawNotification(method string, params map[string]any
 				}
 			}
 		}
-		c.quotaRefusedBeforeWork.Store(status == "failed" && c.turnQuotaRefused && !c.turnMayHaveModelWork)
+		// Publish only at a native terminal event. Tool progress shown to the
+		// daemon can be dropped or omit dynamic tools and subagent activity.
+		failedBeforeWork := status == "failed" && !c.turnMayHaveModelWork
+		c.failedBeforeWork.Store(failedBeforeWork)
+		c.quotaRefusedBeforeWork.Store(failedBeforeWork && c.turnQuotaRefused)
 
 		// Some cancellation and transport-failure paths do not emit an
 		// item/completed snapshot. Flush the aggregate of every complete delta
