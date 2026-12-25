@@ -3601,6 +3601,8 @@ func TestCodexFailedBeforeWorkRequiresCleanTerminal(t *testing.T) {
 	}{
 		{"input only", "userMessage", "failed", true},
 		{"lost stream", "userMessage", "", false},
+		{"missing start", "userMessage", "failed", false},
+		{"mismatched turn", "userMessage", "failed", false},
 		{"cancelled", "userMessage", "interrupted", false},
 		{"completed", "userMessage", "completed", false},
 		{"command", "commandExecution", "failed", false},
@@ -3613,7 +3615,13 @@ func TestCodexFailedBeforeWorkRequiresCleanTerminal(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			c.attachTurnHooks(codexTurnHooks{cfg: c.cfg})
 			defer c.detachTurnHooks()
+			if tc.name != "missing start" {
+				c.handleRawNotification("turn/started", map[string]any{"turn": map[string]any{"id": "test"}})
+			}
 			turn := map[string]any{"status": tc.terminal, "id": "test"}
+			if tc.name == "mismatched turn" {
+				turn["id"] = "other"
+			}
 			if tc.item != "" {
 				c.handleRawNotification("item/started", map[string]any{"item": map[string]any{"type": tc.item}})
 			} else {

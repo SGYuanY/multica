@@ -4152,6 +4152,7 @@ func (c *codexClient) handleRawNotification(method string, params map[string]any
 			return
 		}
 		c.turnCompleted = true
+		observedStart := turnID != "" && c.activeTurnID() == turnID
 		c.setActiveTurnID("")
 		aborted := status == "cancelled" || status == "canceled" ||
 			status == "aborted" || status == "interrupted"
@@ -4190,7 +4191,7 @@ func (c *codexClient) handleRawNotification(method string, params map[string]any
 		// Publish only at a native terminal event. Tool progress shown to the
 		// daemon can be dropped or omit dynamic tools and subagent activity.
 		failedBeforeWork := status == "failed" && !c.turnMayHaveModelWork
-		c.failedBeforeWork.Store(failedBeforeWork)
+		c.failedBeforeWork.Store(observedStart && failedBeforeWork)
 		c.quotaRefusedBeforeWork.Store(failedBeforeWork && c.turnQuotaRefused)
 
 		// Some cancellation and transport-failure paths do not emit an
