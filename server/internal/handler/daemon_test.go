@@ -3039,7 +3039,25 @@ func claimTaskForRuntimeGuardWithCapabilities(t *testing.T, runtimeID, daemonID,
 	return resp.Task
 }
 
-func createRuntimeGuardAgent(t *testing.T, ctx context.Context) (agentID, runtimeID, daemonID string) {
+func TestRuntimeGuardAgentCleanup(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	var agentID, runtimeID string
+	if !t.Run("create", func(t *testing.T) {
+		agentID, runtimeID, _ = createRuntimeGuardAgent(t, t.Context())
+	}) {
+		return
+	}
+	if dbfx.Count(t, "SELECT count(*) FROM agent WHERE id = $1", agentID) != 0 {
+		t.Error("agent remained after subtest cleanup")
+	}
+	if dbfx.Count(t, "SELECT count(*) FROM agent_runtime WHERE id = $1", runtimeID) != 0 {
+		t.Error("runtime remained after subtest cleanup")
+	}
+}
+
+func createRuntimeGuardAgent(t *testing.T, _ context.Context) (agentID, runtimeID, daemonID string) {
 	t.Helper()
 
 	daemonID = "runtime-guard-" + strings.ToLower(strings.ReplaceAll(t.Name(), "/", "-"))
@@ -3059,7 +3077,8 @@ func createRuntimeGuardAgent(t *testing.T, ctx context.Context) (agentID, runtim
 		t.Fatalf("setup: expected registered runtime, got %v", resp)
 	}
 	runtimeID = runtimes[0].(map[string]any)["id"].(string)
-	t.Cleanup(func() { testPool.Exec(ctx, testutil.DeleteRuntimeByID, runtimeID) })
+	// Testing cancels t.Context() before cleanup. The fixture uses its own context.
+	dbfx.Cleanup(t, testutil.DeleteRuntimeByID, runtimeID)
 	dbfx.Exec(t, `UPDATE agent_runtime SET owner_id = $1 WHERE id = $2`, testUserID, runtimeID)
 
 	dbfx.QueryRow(t, `
@@ -3070,7 +3089,7 @@ func createRuntimeGuardAgent(t *testing.T, ctx context.Context) (agentID, runtim
 		VALUES ($1, $2, 'local', '{}'::jsonb, $3, 'workspace', 3, $4)
 		RETURNING id
 	`, testWorkspaceID, "Runtime Guard Agent "+t.Name(), runtimeID, testUserID).Scan(&agentID)
-	t.Cleanup(func() { testPool.Exec(ctx, testutil.DeleteAgentByID, agentID) })
+	dbfx.Cleanup(t, testutil.DeleteAgentByID, agentID)
 
 	return agentID, runtimeID, daemonID
 }
