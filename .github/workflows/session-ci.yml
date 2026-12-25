@@ -72,6 +72,7 @@ jobs:
         run: |
           set -euo pipefail
           tests=(
+            'RuntimeGuardAgentCleanup|StartClaimWirePrecision|StartTaskCapabilityNegotiationMixedVersions'
             'InvalidTool|ContentFilter|ResumeUnsafeFailure|ShouldRetryWithFreshSession|ReconcileFreshRetryResult'
             'GetLast(Task|ChatTask|DocTask)Session|GetLatestTaskRolloutMissing|ClaimRerun'
             'ClaimTask_(AutoRetryFresh|ManualRetry|IssuePriorSession|ChatAutoRetry|ChatForceFresh)'
@@ -87,6 +88,7 @@ jobs:
             -v -run "$pattern" ./pkg/agent ./internal/daemon ./internal/service ./internal/handler ./cmd/server \
             | tee "$RUNNER_TEMP/session-tests.log"
           for test in InvalidToolImageRetry CodexFailedBeforeWorkRequiresCleanTerminal \
+            RuntimeGuardAgentCleanup StartClaimWirePrecision StartTaskCapabilityNegotiationMixedVersions \
             InvalidToolImageLegacyReport IssueSessionPolicyClaims IssueSessionPolicyCompletionSurvivesNextClaim \
             CodexSessionRotationSignals IssueStallAlerts; do
             grep -Fq -- "--- PASS: Test$test (" "$RUNNER_TEMP/session-tests.log" || {
