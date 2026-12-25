@@ -959,6 +959,11 @@ func TestSessionContinuityNoticeMatchesSurface(t *testing.T) {
 		wantMentions string
 	}{
 		{
+			name:         "planned issue rotation",
+			task:         Task{IssueID: "issue", IssueSessionRotated: true},
+			wantMentions: "uncommitted changes",
+		},
+		{
 			name:         "issue rebuilds from comments",
 			task:         Task{IssueID: "a1b2c3d4-e5f6-7890-abcd-ef1234567890"},
 			tellUser:     false,
@@ -3588,6 +3593,23 @@ func TestExecuteAndDrain_AuthResolutionOnResumeRecoversInTurn(t *testing.T) {
 	// later resume lookup.
 	if !taskfailure.AuthMethodUnresolved(result.Error) {
 		t.Fatal("the failed attempt's error must still be recognised so ResumeUnsafeFailure and the resume queries retire the dead session")
+	}
+}
+
+func TestIssueSessionRotationHints(t *testing.T) {
+	for _, tc := range []struct {
+		result agent.Result
+		want   bool
+	}{
+		{agent.Result{}, false},
+		{agent.Result{ContextPercent: 69}, false},
+		{agent.Result{ContextPercent: 70}, true},
+		{agent.Result{ToolImage: true}, true},
+		{agent.Result{ContextCompacted: true}, true},
+	} {
+		if got := shouldRotateIssueSession(tc.result); got != tc.want {
+			t.Fatalf("rotate = %v, want %v", got, tc.want)
+		}
 	}
 }
 

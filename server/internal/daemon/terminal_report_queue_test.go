@@ -35,6 +35,7 @@ func TestTerminalReportStoreRoundTripAndPermissions(t *testing.T) {
 		durableWorkDir:        "/private/project",
 		sessionRolloutMissing: true,
 		retiredSessionID:      "retired-private",
+		rotateSession:         true,
 	}
 	if err := store.enqueue(report); err != nil {
 		t.Fatalf("enqueue terminal report: %v", err)
@@ -162,6 +163,7 @@ func TestTerminalReportReplaysAfterClientRetryWindow(t *testing.T) {
 	report := terminalTaskReport{
 		kind:           terminalTaskReportComplete,
 		taskID:         "task-retry-window",
+		rotateSession:  true,
 		output:         "the original answer",
 		branchName:     "agent/recovered",
 		sessionID:      "session-1",
@@ -189,7 +191,7 @@ func TestTerminalReportReplaysAfterClientRetryWindow(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	for i, body := range bodies {
-		if body["output"] != report.output || body["branch_name"] != report.branchName || body["durable_work_dir"] != report.durableWorkDir {
+		if body["rotate_session"] != true || body["output"] != report.output || body["branch_name"] != report.branchName || body["durable_work_dir"] != report.durableWorkDir {
 			t.Fatalf("attempt %d payload = %#v, want original report", i+1, body)
 		}
 	}

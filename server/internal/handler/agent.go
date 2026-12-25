@@ -506,6 +506,7 @@ type AgentTaskResponse struct {
 	// session (MUL-7034). omitempty keeps it off the wire for the common
 	// (no-gap) case and for old daemons.
 	PriorSessionResumeUnavailable bool   `json:"prior_session_resume_unavailable,omitempty"`
+	IssueSessionRotated           bool   `json:"issue_session_rotated,omitempty"`
 	WorkDir                       string `json:"work_dir,omitempty"` // local working directory pinned for this task; populated once the daemon reports it
 	// RelativeWorkDir is a privacy-safe display form of WorkDir intended for
 	// the UI. For standard tasks it strips the daemon's workspaces root while

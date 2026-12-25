@@ -5480,6 +5480,69 @@ func (q *Queries) GetCommentThreadRootID(ctx context.Context, commentID pgtype.U
 	return id, err
 }
 
+const getIssueSessionHead = `-- name: GetIssueSessionHead :one
+WITH recent AS (
+    SELECT t.id, t.runtime_id, t.session_id, t.work_dir, t.workflow_step,
+           t.status, t.failure_reason, t.error, t.session_rollout_missing,
+           t.retired_session_id, t.result->>'rotate_session' = 'true' AS suggested,
+           COALESCE(t.completed_at, t.started_at, t.dispatched_at, t.created_at) AS ended_at
+    FROM agent_task_queue t
+    WHERE t.agent_id = $1 AND t.issue_id = $2
+      AND t.status IN ('completed', 'failed', 'cancelled')
+      AND COALESCE(t.context->>'type', '') NOT IN ('triage', 'quick_create')
+      AND (t.session_id IS NOT NULL OR t.work_dir IS NOT NULL OR t.retired_session_id IS NOT NULL OR t.session_rollout_missing)
+    ORDER BY ended_at DESC, t.id DESC
+    LIMIT 4
+)
+SELECT runtime_id, session_id, work_dir, workflow_step, status, failure_reason, error,
+       session_rollout_missing, retired_session_id, COALESCE(suggested, false)::boolean AS suggested,
+       COUNT(*) OVER (PARTITION BY session_id)::bigint AS uses
+FROM recent
+ORDER BY ended_at DESC, id DESC
+LIMIT 1
+`
+
+type GetIssueSessionHeadParams struct {
+	AgentID pgtype.UUID `json:"agent_id"`
+	IssueID pgtype.UUID `json:"issue_id"`
+}
+
+type GetIssueSessionHeadRow struct {
+	RuntimeID             pgtype.UUID `json:"runtime_id"`
+	SessionID             pgtype.Text `json:"session_id"`
+	WorkDir               pgtype.Text `json:"work_dir"`
+	WorkflowStep          pgtype.Text `json:"workflow_step"`
+	Status                string      `json:"status"`
+	FailureReason         pgtype.Text `json:"failure_reason"`
+	Error                 pgtype.Text `json:"error"`
+	SessionRolloutMissing bool        `json:"session_rollout_missing"`
+	RetiredSessionID      pgtype.Text `json:"retired_session_id"`
+	Suggested             bool        `json:"suggested"`
+	Uses                  int64       `json:"uses"`
+}
+
+// Read the most recent execution before GetLastTaskSession filters out
+// unsafe history. The checkout of a failed execution can still be useful.
+// Four consecutive uses are the initial execution and three resumes.
+func (q *Queries) GetIssueSessionHead(ctx context.Context, arg GetIssueSessionHeadParams) (GetIssueSessionHeadRow, error) {
+	row := q.db.QueryRow(ctx, getIssueSessionHead, arg.AgentID, arg.IssueID)
+	var i GetIssueSessionHeadRow
+	err := row.Scan(
+		&i.RuntimeID,
+		&i.SessionID,
+		&i.WorkDir,
+		&i.WorkflowStep,
+		&i.Status,
+		&i.FailureReason,
+		&i.Error,
+		&i.SessionRolloutMissing,
+		&i.RetiredSessionID,
+		&i.Suggested,
+		&i.Uses,
+	)
+	return i, err
+}
+
 const getLastTaskSession = `-- name: GetLastTaskSession :one
 WITH retired_sessions AS (
     SELECT DISTINCT r.retired_session_id AS session_id
@@ -8078,6 +8141,65 @@ func (q *Queries) ListQueuedTasksForSessionByAgent(ctx context.Context, arg List
 			&i.TranscriptPurgedBy,
 			&i.FirstDispatchedAt,
 			&i.MessageKind,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listStalledIssueFailures = `-- name: ListStalledIssueFailures :many
+SELECT q.id AS task_id, i.id AS issue_id, i.workspace_id, a.id AS agent_id
+FROM agent_task_queue q
+JOIN issue i ON i.id = q.issue_id AND i.assignee_type = 'agent' AND i.assignee_id = q.agent_id
+JOIN agent a ON a.id = q.agent_id AND a.workspace_id = i.workspace_id
+WHERE q.status = 'failed' AND q.autopilot_run_id IS NULL
+  AND q.completed_at BETWEEN now() - interval '24 hours' AND now() - interval '5 minutes'
+  AND COALESCE(q.context->>'type', '') NOT IN ('triage', 'quick_create')
+  AND i.status = 'in_progress' AND a.status = 'idle' AND a.archived_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM project p WHERE p.id = i.project_id AND p.archived_at IS NOT NULL)
+  AND NOT EXISTS (SELECT 1 FROM issue_wakeup w WHERE w.issue_id = i.id AND w.agent_id = a.id
+                  AND w.enabled AND (w.expires_at IS NULL OR w.expires_at > now()))
+  AND NOT EXISTS (
+      SELECT 1 FROM agent_task_queue pending
+      WHERE pending.issue_id = i.id
+        AND pending.status IN ('queued', 'dispatched', 'running', 'waiting_local_directory', 'deferred'))
+  AND NOT EXISTS (
+      SELECT 1 FROM agent_task_queue newer
+      WHERE newer.issue_id = i.id AND newer.agent_id = a.id
+        AND (newer.completed_at, newer.id) > (q.completed_at, q.id)
+        AND COALESCE(newer.context->>'type', '') NOT IN ('triage', 'quick_create'))
+ORDER BY q.completed_at DESC, q.id DESC
+LIMIT 500
+`
+
+type ListStalledIssueFailuresRow struct {
+	TaskID      pgtype.UUID `json:"task_id"`
+	IssueID     pgtype.UUID `json:"issue_id"`
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	AgentID     pgtype.UUID `json:"agent_id"`
+}
+
+// A failed attempt can leave the board showing work in progress. Warn only
+// after five minutes and only while the latest failure is still actionable.
+func (q *Queries) ListStalledIssueFailures(ctx context.Context) ([]ListStalledIssueFailuresRow, error) {
+	rows, err := q.db.Query(ctx, listStalledIssueFailures)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListStalledIssueFailuresRow{}
+	for rows.Next() {
+		var i ListStalledIssueFailuresRow
+		if err := rows.Scan(
+			&i.TaskID,
+			&i.IssueID,
+			&i.WorkspaceID,
+			&i.AgentID,
 		); err != nil {
 			return nil, err
 		}

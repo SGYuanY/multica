@@ -1906,6 +1906,9 @@ func (b *codexBackend) executeOnce(ctx context.Context, prompt string, opts Exec
 		b.cfg.Logger.Info("codex finished", "pid", proc.cmd.Process.Pid, "warm_hit", warmHit, "status", finalStatus, "duration", duration.Round(time.Millisecond).String())
 
 		proc.endTurn()
+		// Read turn-local observations before a parked process can be reused.
+		percent, toolImage := int(c.contextPercent.Load()), c.toolImage.Load()
+		compacted := c.contextCompacted.Load()
 		if mcpBinding != nil && mcpBinding.Unbind != nil {
 			mcpBinding.Unbind()
 		}
@@ -2056,7 +2059,9 @@ func (b *codexBackend) executeOnce(ctx context.Context, prompt string, opts Exec
 			QuotaRefusedModel:            quotaRefusedModel,
 			NoToolCallsStarted:           finalStatus == "failed" && c.failedBeforeWork.Load() && len(usageMap) == 0 && finalOutput == "",
 			Parked:                       parked,
-			ContextCompacted:             c.contextCompacted.Load(),
+			ContextCompacted:             compacted,
+			ContextPercent:               percent,
+			ToolImage:                    toolImage,
 			codexStartupRefreshRetrySafe: startupRefreshRetrySafe,
 		}
 	}()
@@ -2820,6 +2825,8 @@ type codexClient struct {
 	quotaRefusedBeforeWork atomic.Bool
 	failedBeforeWork       atomic.Bool
 	contextCompacted       atomic.Bool
+	contextPercent         atomic.Int64
+	toolImage              atomic.Bool
 
 	usageMu sync.Mutex
 	usage   TokenUsage // accumulated from turn events
@@ -4174,7 +4181,9 @@ func (c *codexClient) handleRawNotification(method string, params map[string]any
 				item, _ := raw.(map[string]any)
 				if item["type"] != "userMessage" {
 					c.turnMayHaveModelWork = true
-					break
+				}
+				if codexToolImage(item) {
+					c.toolImage.Store(true)
 				}
 			}
 		}
@@ -4401,6 +4410,9 @@ func (c *codexClient) handleItemNotification(method string, params map[string]an
 		itemType = "agentMessage"
 		itemID, _ = params["itemId"].(string)
 	}
+	if method == "item/completed" && codexToolImage(item) {
+		c.toolImage.Store(true)
+	}
 	if itemType == "sleep" && c.sleep != nil {
 		ms, _ := item["durationMs"].(float64)
 		c.sleep.observe(method, itemID, ms)
@@ -4558,6 +4570,29 @@ func (c *codexClient) handleItemNotification(method string, params map[string]an
 	}
 }
 
+// codexToolImage inspects only item types. User attachments do not
+// establish that the replayable output of a tool contains an image.
+func codexToolImage(item map[string]any) bool {
+	var content []any
+	switch item["type"] {
+	case "imageView", "imageGeneration":
+		return item["status"] != "failed"
+	case "mcpToolCall":
+		result, _ := item["result"].(map[string]any)
+		content, _ = result["content"].([]any)
+	case "dynamicToolCall":
+		content, _ = item["contentItems"].([]any)
+	}
+	for _, raw := range content {
+		part, _ := raw.(map[string]any)
+		switch part["type"] {
+		case "image", "inputImage", "input_image":
+			return true
+		}
+	}
+	return false
+}
+
 // updateThreadTokenUsage consumes the v2 app-server's real usage notification.
 // Resume can replay a historical snapshot after thread/resume returns, so only
 // notifications attributed to this run's active or just-completed turn are eligible.
@@ -4584,6 +4619,15 @@ func (c *codexClient) updateThreadTokenUsage(params map[string]any) {
 		return
 	}
 
+	// The total is cumulative across a tool loop. Only the last response
+	// and its own advertised window describe current context pressure.
+	used, window := codexInt64(last, "totalTokens"), codexInt64(tokenUsage, "modelContextWindow")
+	if used == 0 {
+		used = codexInt64(last, "inputTokens")
+	}
+	if window > 0 && used > 0 {
+		c.contextPercent.Store(int64(100 * float64(min(used, window)) / float64(window)))
+	}
 	total := codexRawTokenUsageFromV2(totalMap)
 	delta := codexRawTokenUsageFromV2(last)
 	c.usageMu.Lock()

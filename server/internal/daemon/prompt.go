@@ -17,6 +17,11 @@ import (
 // chat — an issue's comments, a Slack channel's history, and a web chat's /
 // Feishu's / WeCom's / DingTalk's chat_message transcript all are (MUL-5722).
 func sessionContinuityNoticeFor(task Task) string {
+	if task.IssueSessionRotated && task.IssueID != "" && task.ChatSessionID == "" {
+		return "## Session Continuity Notice\n\nThis issue is continuing in a new session. " +
+			"Rebuild your own working memory from the issue, its comment history and the latest handoff. " +
+			"Check existing work, including uncommitted changes, before editing. Verify which steps already succeeded before repeating any action.\n\n"
+	}
 	if task.ChatSessionID == "" {
 		return execenv.SessionContinuityNoticeIssue
 	}

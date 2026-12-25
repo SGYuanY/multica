@@ -329,6 +329,7 @@ type terminalTaskReport struct {
 	// run on the issue or chat can select it again, however many clean rows
 	// still reference it.
 	retiredSessionID string
+	rotateSession    bool
 }
 
 type terminalReportSendFunc func(context.Context, terminalTaskReport, []time.Duration) error
@@ -7519,6 +7520,7 @@ func (d *Daemon) reportTaskResult(ctx context.Context, taskID string, result Tas
 			kind:                  terminalTaskReportComplete,
 			taskID:                taskID,
 			output:                result.Comment,
+			rotateSession:         result.RotateSession,
 			branchName:            result.BranchName,
 			sessionID:             result.SessionID,
 			workDir:               result.WorkDir,
@@ -7670,7 +7672,7 @@ func (d *Daemon) sendTerminalTaskReport(ctx context.Context, report terminalTask
 	}
 	switch report.kind {
 	case terminalTaskReportComplete:
-		return d.client.completeTaskWithRetrySchedule(ctx, report.taskID, report.output, report.branchName, report.sessionID, report.workDir, report.sessionRolloutMissing, report.retiredSessionID, report.durableWorkDir, schedule)
+		return d.client.completeTaskWithRetrySchedule(ctx, report.taskID, report.output, report.branchName, report.sessionID, report.workDir, report.sessionRolloutMissing, report.retiredSessionID, report.durableWorkDir, report.rotateSession, schedule)
 	case terminalTaskReportFail:
 		return d.client.failTaskWithRetrySchedule(ctx, report, schedule)
 	default:
@@ -11668,21 +11670,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 			FailureReason: taskfailure.ReasonProcessCleanupUnconfirmed.String(),
 		}, nil
 	case "completed":
-		if result.Output == "" {
-			// The agent completed successfully but produced no text output.
-			// This is valid — the agent may have done all its work via tool
-			// calls (e.g. posting comments via CLI, pushing code). Treat as
-			// a normal completion so the task is not incorrectly marked as
-			// blocked.
-			return TaskResult{
-				Status:    "completed",
-				Comment:   "",
-				SessionID: result.SessionID,
-				WorkDir:   env.WorkDir,
-				EnvRoot:   env.RootDir,
-				Usage:     usageEntries,
-			}, nil
-		}
+		// Empty output is also a valid completion for tool-only work.
 		// Detect "poisoned" terminal output: the agent didn't reach a real
 		// conclusion but emitted a known fallback marker (iteration limit,
 		// fallback meta message). Route through the blocked path with a
@@ -11704,13 +11692,20 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 				FailureReason: reason,
 			}, nil
 		}
+		// A hint for the next ordinary issue claim, not a permanent retirement.
+		rotate := task.IssueID != "" && result.SessionID != "" && shouldRotateIssueSession(result)
+		if rotate {
+			taskLog.Info("recommending a fresh issue session", "context_percent", result.ContextPercent,
+				"compacted", result.ContextCompacted, "tool_image", result.ToolImage)
+		}
 		taskResult = TaskResult{
-			Status:    "completed",
-			Comment:   result.Output,
-			SessionID: result.SessionID,
-			WorkDir:   env.WorkDir,
-			EnvRoot:   env.RootDir,
-			Usage:     usageEntries,
+			RotateSession: rotate,
+			Status:        "completed",
+			Comment:       result.Output,
+			SessionID:     result.SessionID,
+			WorkDir:       env.WorkDir,
+			EnvRoot:       env.RootDir,
+			Usage:         usageEntries,
 		}
 		return taskResult, nil
 	case "timeout":
@@ -11871,6 +11866,10 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 			NoToolCallsStarted: noToolCallsStarted,
 		}, nil
 	}
+}
+
+func shouldRotateIssueSession(result agent.Result) bool {
+	return result.ContextCompacted || result.ToolImage || result.ContextPercent >= 70
 }
 
 // shouldRetryWithFreshSession reports whether a failed run that requested

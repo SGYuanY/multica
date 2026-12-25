@@ -4567,6 +4567,47 @@ func TestCodexExecuteCancellationInterruptsTurnAndPreservesUsage(t *testing.T) {
 	}
 }
 
+func TestCodexSessionRotationSignals(t *testing.T) {
+	c, _, _ := newTestCodexClient(t)
+	c.attachTurnHooks(codexTurnHooks{cfg: c.cfg})
+	c.setActiveTurnID("live")
+	update := func(turn string, used, window int64) {
+		c.updateThreadTokenUsage(map[string]any{"turnId": turn, "tokenUsage": map[string]any{
+			"total":              map[string]any{"inputTokens": int64(3000000)},
+			"last":               map[string]any{"totalTokens": used},
+			"modelContextWindow": window,
+		}})
+	}
+	update("live", 690, 1000)
+	update("prior", 900, 1000)
+	if got := c.contextPercent.Load(); got != 69 {
+		t.Fatalf("replay or cumulative usage changed occupancy: %d", got)
+	}
+	update("live", 700, 1000)
+	if got := c.contextPercent.Load(); got != 70 {
+		t.Fatalf("threshold occupancy = %d", got)
+	}
+	c.handleRawNotification("item/completed", map[string]any{"item": map[string]any{"type": "userMessage"}})
+	if c.toolImage.Load() {
+		t.Fatal("user message counted as a tool image")
+	}
+	c.handleRawNotification("item/completed", map[string]any{"item": map[string]any{"type": "mcpToolCall", "result": map[string]any{"content": []any{map[string]any{"type": "image"}}}}})
+	if !c.toolImage.Load() {
+		t.Fatal("MCP image was missed")
+	}
+	c.detachTurnHooks()
+	c.attachTurnHooks(codexTurnHooks{cfg: c.cfg})
+	c.setActiveTurnID("live")
+	update("live", 999, 0)
+	if c.contextPercent.Load() != 0 || c.toolImage.Load() {
+		t.Fatal("observations leaked across turns")
+	}
+	c.handleRawNotification("turn/completed", map[string]any{"turn": map[string]any{"status": "completed", "items": []any{map[string]any{"type": "userMessage"}, map[string]any{"type": "imageView"}}}})
+	if !c.toolImage.Load() {
+		t.Fatal("terminal image was missed")
+	}
+}
+
 func TestCodexThreadTokenUsageUpdatedDropsResumeReplay(t *testing.T) {
 	c, _, _ := newTestCodexClient(t)
 	c.notificationProtocol = "raw"

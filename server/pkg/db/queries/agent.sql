@@ -1815,6 +1815,56 @@ WHERE session_id NOT IN (SELECT session_id FROM retired_sessions)
 ORDER BY terminal_at DESC
 LIMIT 1;
 
+-- name: ListStalledIssueFailures :many
+-- A failed attempt can leave the board showing work in progress. Warn only
+-- after five minutes and only while the latest failure is still actionable.
+SELECT q.id AS task_id, i.id AS issue_id, i.workspace_id, a.id AS agent_id
+FROM agent_task_queue q
+JOIN issue i ON i.id = q.issue_id AND i.assignee_type = 'agent' AND i.assignee_id = q.agent_id
+JOIN agent a ON a.id = q.agent_id AND a.workspace_id = i.workspace_id
+WHERE q.status = 'failed' AND q.autopilot_run_id IS NULL
+  AND q.completed_at BETWEEN now() - interval '24 hours' AND now() - interval '5 minutes'
+  AND COALESCE(q.context->>'type', '') NOT IN ('triage', 'quick_create')
+  AND i.status = 'in_progress' AND a.status = 'idle' AND a.archived_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM project p WHERE p.id = i.project_id AND p.archived_at IS NOT NULL)
+  AND NOT EXISTS (SELECT 1 FROM issue_wakeup w WHERE w.issue_id = i.id AND w.agent_id = a.id
+                  AND w.enabled AND (w.expires_at IS NULL OR w.expires_at > now()))
+  AND NOT EXISTS (
+      SELECT 1 FROM agent_task_queue pending
+      WHERE pending.issue_id = i.id
+        AND pending.status IN ('queued', 'dispatched', 'running', 'waiting_local_directory', 'deferred'))
+  AND NOT EXISTS (
+      SELECT 1 FROM agent_task_queue newer
+      WHERE newer.issue_id = i.id AND newer.agent_id = a.id
+        AND (newer.completed_at, newer.id) > (q.completed_at, q.id)
+        AND COALESCE(newer.context->>'type', '') NOT IN ('triage', 'quick_create'))
+ORDER BY q.completed_at DESC, q.id DESC
+LIMIT 500;
+
+-- name: GetIssueSessionHead :one
+-- Read the most recent execution before GetLastTaskSession filters out
+-- unsafe history. The checkout of a failed execution can still be useful.
+-- Four consecutive uses are the initial execution and three resumes.
+WITH recent AS (
+    SELECT t.id, t.runtime_id, t.session_id, t.work_dir, t.workflow_step,
+           t.status, t.failure_reason, t.error, t.session_rollout_missing,
+           t.retired_session_id, t.result->>'rotate_session' = 'true' AS suggested,
+           COALESCE(t.completed_at, t.started_at, t.dispatched_at, t.created_at) AS ended_at
+    FROM agent_task_queue t
+    WHERE t.agent_id = $1 AND t.issue_id = $2
+      AND t.status IN ('completed', 'failed', 'cancelled')
+      AND COALESCE(t.context->>'type', '') NOT IN ('triage', 'quick_create')
+      AND (t.session_id IS NOT NULL OR t.work_dir IS NOT NULL OR t.retired_session_id IS NOT NULL OR t.session_rollout_missing)
+    ORDER BY ended_at DESC, t.id DESC
+    LIMIT 4
+)
+SELECT runtime_id, session_id, work_dir, workflow_step, status, failure_reason, error,
+       session_rollout_missing, retired_session_id, COALESCE(suggested, false)::boolean AS suggested,
+       COUNT(*) OVER (PARTITION BY session_id)::bigint AS uses
+FROM recent
+ORDER BY ended_at DESC, id DESC
+LIMIT 1;
+
 -- name: GetLatestTaskRolloutMissing :one
 -- Reports whether the most recent terminal task for (agent_id, issue_id)
 -- withheld its Codex session because the rollout was missing (MUL-5305). When

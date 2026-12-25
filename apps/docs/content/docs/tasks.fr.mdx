@@ -96,6 +96,10 @@ Les erreurs renvoyées par l'agent lui-même ne sont généralement pas relancé
 
 Si le fournisseur refuse une image provenant d’un ancien résultat d’outil à la reprise d’une session Codex, le runtime peut réessayer une fois dans une nouvelle session. Codex doit confirmer qu’aucune opération n’a commencé pendant ce tour. Si un outil a déjà été utilisé, vérifiez les fichiers et l’historique avant de réessayer.
 
+Sur un serveur auto-hébergé, activez `MULTICA_ISSUE_SESSION_POLICY=1` pour ouvrir une nouvelle session à la prochaine exécution ordinaire d’une tâche après un passage de relais, un changement d’étape ou trois reprises consécutives. Il en va de même après une compression du contexte, ou si Codex signale une image dans le résultat d’un outil ou une occupation du contexte d’au moins 70 %. Un runtime compatible sur la même machine peut conserver le répertoire de travail. Les règles des relances manuelles et des nouvelles tentatives liées à l’infrastructure restent inchangées.
+
+Avec cette option, le serveur émet un avertissement dans les journaux si, cinq minutes après un échec, la tâche est toujours `in_progress`, l’agent est inactif et aucune exécution ultérieure ni aucun réveil ne sont prévus. Ce contrôle ne relance aucune tâche.
+
 Le mode **Exécution seule** d'une automatisation ne relance pas automatiquement, pour éviter tout chevauchement avec la prochaine exécution planifiée. Le mode **Créer une tâche** produit des exécutions de tâche ordinaires, donc les défaillances d'infrastructure sont toujours relancées selon les règles ci-dessus. Les deux modes affichent leur résultat final dans l'historique des exécutions de l'automatisation.
 
 Lorsqu'une tâche n'a aucune autre exécution active et aucune nouvelle relance en attente, un échec fait repasser une tâche `in_progress` à `todo`.
